@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import requests
 from google import genai
 
@@ -161,11 +162,27 @@ def generate_gemini_report(gw, payload):
 {json.dumps(payload, ensure_ascii=False, indent=2)}
 """
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-    )
-    return response.text
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview"]
+    last_error = None
+
+    for model_name in models_to_try:
+        for attempt in range(3):
+            try:
+                print(f"Trying {model_name} (attempt {attempt + 1}/3)...")
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                return response.text
+            except Exception as e:
+                last_error = e
+                print(f"{model_name} failed: {e}")
+                if "503" in str(e) or "UNAVAILABLE" in str(e):
+                    time.sleep(5 * (attempt + 1))
+                else:
+                    break
+
+    raise RuntimeError(f"All Gemini models failed. Last error: {last_error}")
 
 
 def send_to_telegram(text):
