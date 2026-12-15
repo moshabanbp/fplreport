@@ -1,21 +1,20 @@
-
 name: Weekly FPL Report
 
 on:
   schedule:
-    # هر سه‌شنبه ساعت 09:00 UTC (معادل 10:00 صبح به وقت بوداپست در زمستان)
+    # Every Tuesday at 09:00 UTC (10:00 AM Budapest time in winter)
     - cron: '0 9 * * 2'
-  workflow_dispatch: # امکان اجرای دستی در هر لحظه
+  workflow_dispatch:
 
 jobs:
   run-report:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
