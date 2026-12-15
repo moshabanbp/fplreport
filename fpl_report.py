@@ -5,6 +5,7 @@ import requests
 from google import genai
 
 LEAGUE_ID = 19773
+STATE_FILE = "last_reported_gw.txt"
 
 TARGET_MANAGERS = {
     509678: "ایجنت",
@@ -21,6 +22,19 @@ TARGET_MANAGERS = {
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 
+def get_last_reported_gw():
+    if not os.path.exists(STATE_FILE):
+        return 0
+    with open(STATE_FILE, "r", encoding="utf-8") as f:
+        content = f.read().strip()
+        return int(content) if content.isdigit() else 0
+
+
+def save_last_reported_gw(gw):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        f.write(str(gw))
+
+
 def get_bootstrap_data():
     url = "https://fantasy.premierleague.com/api/bootstrap-static/"
     res = requests.get(url, headers=HEADERS, timeout=20)
@@ -28,13 +42,12 @@ def get_bootstrap_data():
     data = res.json()
 
     events = data["events"]
-    current_gw = next((e["id"] for e in events if e["is_current"]), None)
-    if not current_gw:
-        finished = [e["id"] for e in events if e["finished"]]
-        current_gw = finished[-1] if finished else 1
+    # Only consider Gameweeks that are both finished AND data_checked (autosubs + bonus finalized)
+    completed_gws = [e["id"] for e in events if e.get("finished") and e.get("data_checked")]
+    latest_completed_gw = max(completed_gws) if completed_gws else 0
 
     players = {p["id"]: p["web_name"] for p in data["elements"]}
-    return current_gw, players
+    return latest_completed_gw, players
 
 
 def get_live_points(gw):
@@ -85,29 +98,24 @@ def get_manager_gw_details(entry_id, gw, players_map, live_points):
             bench_players.append({"name": name, "pts": raw_pts})
 
     best_starter = max(starting_11, key=lambda x: x["pts"]) if starting_11 else None
-    best_bench = max(bench_players, key=lambda x: x["pts"]) if bench_players else None
 
     return {
         "active_chip": active_chip,
+        "eligible_for_motw": active_chip is None,
         "bench_points": bench_points,
         "hit_cost": transfers_cost,
         "captain": f"{captain_name} ({captain_pts} pts)",
         "best_starter": f"{best_starter['name']} ({best_starter['pts']} pts)" if best_starter else "",
-        "best_bench_player": f"{best_bench['name']} ({best_bench['pts']} pts)" if best_bench else "",
+        "bench_players": [f"{b['name']} ({b['pts']} pts)" for b in bench_players],
     }
 
 
-def build_summary_payload():
-    print("Fetching FPL API data...")
-    gw, players_map = get_bootstrap_data()
+def build_summary_payload(gw, players_map):
+    print(f"Fetching FPL API data for Gameweek {gw}...")
     live_points = get_live_points(gw)
     standings = get_league_standings()
 
-    report_data = {
-        "gameweek": gw,
-        "total_managers_in_league": len(standings),
-        "managers": [],
-    }
+    managers_list = []
 
     for row in standings:
         entry_id = row["entry"]
@@ -116,18 +124,36 @@ def build_summary_payload():
         if alias:
             details = get_manager_gw_details(entry_id, gw, players_map, live_points)
             rank_change = row["last_rank"] - row["rank"]
-            report_data["managers"].append({
+            hit_cost = details.get("hit_cost", 0)
+            net_gw_points = row["event_total"] - hit_cost
+
+            managers_list.append({
                 "nickname": alias,
                 "current_rank": row["rank"],
                 "last_rank": row["last_rank"],
                 "rank_change": rank_change,
-                "gw_points": row["event_total"],
+                "gross_gw_points": row["event_total"],
+                "hit_cost": hit_cost,
+                "net_gw_points": net_gw_points,
                 "total_points": row["total"],
                 "details": details,
             })
 
-    print(f"Fetched data for Gameweek {gw} ({len(report_data['managers'])} managers).")
-    return gw, report_data
+    eligible = [m for m in managers_list if m["details"].get("eligible_for_motw")]
+    motw_winner = max(eligible, key=lambda m: m["net_gw_points"]) if eligible else None
+
+    report_data = {
+        "gameweek": gw,
+        "total_managers_in_league": len(standings),
+        "official_manager_of_the_week": {
+            "nickname": motw_winner["nickname"],
+            "net_gw_points": motw_winner["net_gw_points"],
+        } if motw_winner else None,
+        "managers": managers_list,
+    }
+
+    print(f"Fetched data for Gameweek {gw} ({len(managers_list)} managers).")
+    return report_data
 
 
 def generate_gemini_report(gw, payload):
@@ -139,24 +165,27 @@ def generate_gemini_report(gw, payload):
 داده‌های JSON زیر مربوط به هفته‌ی {gw} این لیگ ۱۶ نفره است که فقط ۹ نفر کلیدی در آن لیست شده‌اند.
 
 قوانین و لحن نوشتن (بسیار مهم):
-1. کل خروجی باید به زبان فارسی محاوره‌ای، دوستانه، کل‌کل‌دار، فوتبالی و با ایموجی‌های مناسب (⚽️ 👑 👏 🍺 😱 😔 📉 🐐 💩) نوشته شود.
-2. شروع گزارش: «درود خدمت داداشای فانتزی‌باز، هفته‌ی {gw} هم تموم شد ⚽️» و اشاره کوتاه به وضعیت کلی هفته (مثلاً پرگل بودن هفته یا هفته فاجعه و امتیازات).
-3. اسامی افراد را فقط و فقط با لقب‌های مشخص‌شده صدا بزن و هرگز نام واقعی یا نام تیم انگلیسی را نیاور:
+1. کل خروجی باید به زبان فارسی محاوره‌ای تهرانی، دوستانه، کل‌کل‌دار، فوتبالی و با ایموجی‌های مناسب (⚽️ 👑 👏 🍺 😱 😔 📉 🐐 💩 🔥 😝) نوشته شود. از عبارات رسمی و خشک مثل «از لحاظ فوتبالی» یا «تغییری در جایگاهش ایجاد نشد» پرهیز کن و مثل یک رفیق توی گروه تلگرام بنویس (مثلاً: داداشای گلم، هفته‌ی تپلی بود، نفسش اومده پشت گردنش، خفتشون کنه و...).
+2. **شروع خلاقانه و غیرتکراری:** هرگز از یک جمله کلیشه‌ای و تکراری برای شروع استفاده نکن! هر هفته با یک شروع تازه، بامزه و خلاقانه متناسب با حال‌وهوای امتیازات همین هفته‌ی {gw} گزارش را باز کن و اشاره کن که جدول رو در بالا می‌بینند.
+3. **قانون طلایی مربی هفته (MOTW):** مربی هفته فقط و فقط کسی است که از **هیچ چیپی استفاده نکرده باشد** (`eligible_for_motw: true`) و بیشترین امتیاز خالص (`net_gw_points`) را آورده باشد. برنده قطعی در فیلد `official_manager_of_the_week` مشخص شده است؛ حتماً تاج 👑 را به او بده. اگر کسی با استفاده از چیپ (مثل بنچ‌بوست یا فری‌هیت) امتیاز بیشتری گرفته، صراحتاً بهش تذکر بده که چون چیپ زده مربی هفته حساب نمیشه!
+4. **املای اجباری اسامی بازیکنان:**
+   - نام بازیکن استون‌ویلا (Rogers) را حتماً به صورت «راجرز» بنویس.
+   - نام مهاجم منچسترسیتی (Haaland) را حتماً به صورت «هالند» بنویس.
+5. اسامی اعضای لیگ را فقط و فقط با لقب‌های مشخص‌شده صدا بزن و هرگز نام واقعی یا نام تیم انگلیسی را نیاور:
    - ایجنت (بدون فامیل)
    - مهران
    - کارون
-   - برای مالک تیم Bozkesh از القابی مثل «بزهای مجاری»، «بزکش» یا «بزها» استفاده کن (هرگز نگو «من» یا «خودم»).
+   - برای مالک تیم Bozkesh از القابی مثل «بزهای مجاری»، «بزکش» یا «بزها» استفاده کن (هرگز نگو «من» یا «خودم»؛ می‌توانی با لحن خودتخریبی طنز درباره‌اش بنویسی).
    - خانی
    - امیرطاها
    - دکی
    - میدی
    - حمینی یا امین آقا حسینی
-4. در بندهای شماره‌گذاری شده (۱ تا ۷ یا ۸)، عملکرد این ۹ نفر را تحلیل کن:
-   - حتماً بهترین مربی هفته (بیشترین امتیاز هفته بین این ۹ نفر) را با تاج 👑 معرفی کن.
-   - حتماً به کاپیتان‌ها، امتیاز کاپیتان، چیپ‌های فعال‌شده (مثل freehit یا wildcard)، منفی خوردن (hit_cost) و مخصوصاً **نیمکت‌سوزی‌ها** (وقتی bench_points بالاست یا بازیکن خوبی روی نیمکت امتیاز آورده) اشاره کن و شوخی کن.
+6. در بندهای شماره‌گذاری شده، عملکرد این ۹ نفر را تحلیل کن:
+   - به کاپیتان‌ها، امتیاز کاپیتان، چیپ‌های فعال‌شده، منفی خوردن (`hit_cost`) و مخصوصاً **نیمکت‌سوزی‌های خاص** (با نگاه به لیست کامل `bench_players` و نام بردن از بازیکنان پرامتیاز روی نیمکت) اشاره کن و کل‌کل کن.
    - صعود و سقوط در جدول کل ۱۶ نفره را دقیق بگو.
    - درباره وضعیت حمینی در قعر جدول طبق معمول یک شوخی دوستانه بکن.
-5. خروجی فقط متن نهایی گزارش فارسی باشد و هیچ توضیح اضافه‌ای قبل یا بعدش ننویس.
+7. خروجی فقط متن نهایی گزارش فارسی باشد و هیچ توضیح اضافه‌ای قبل یا بعدش ننویس.
 
 داده‌های هفته {gw}:
 {json.dumps(payload, ensure_ascii=False, indent=2)}
@@ -202,9 +231,22 @@ def send_to_telegram(text):
 
 
 if __name__ == "__main__":
-    gw, data = build_summary_payload()
-    report = generate_gemini_report(gw, data)
-    print("\n================ FINAL REPORT ================\n")
-    print(report)
-    print("\n==============================================\n")
-    send_to_telegram(report)
+    latest_gw, players_map = get_bootstrap_data()
+    last_reported = get_last_reported_gw()
+    force_run = os.environ.get("FORCE_RUN", "false").lower() == "true"
+
+    print(f"Latest completed & checked GW: {latest_gw} | Last reported GW: {last_reported}")
+
+    if latest_gw == 0:
+        print("No completed Gameweek found yet. Exiting.")
+    elif latest_gw <= last_reported and not force_run:
+        print(f"GW {latest_gw} already reported. Nothing to do.")
+    else:
+        data = build_summary_payload(latest_gw, players_map)
+        report = generate_gemini_report(latest_gw, data)
+        print("\n================ FINAL REPORT ================\n")
+        print(report)
+        print("\n==============================================\n")
+        send_to_telegram(report)
+        save_last_reported_gw(latest_gw)
+        print(f"Saved GW {latest_gw} to {STATE_FILE}.")
