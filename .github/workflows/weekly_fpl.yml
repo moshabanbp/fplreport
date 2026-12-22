@@ -2,14 +2,13 @@ name: Weekly FPL Report
 
 on:
   schedule:
-    # Check every 4 hours so weekend, Monday, and midweek/Xmas Gameweeks are caught promptly
     - cron: '15 */4 * * *'
   workflow_dispatch:
     inputs:
       force_run:
         description: 'Force generate & send even if this GW was already reported'
         required: false
-        default: 'true'
+        default: false
         type: boolean
 
 permissions:
@@ -20,10 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
@@ -35,12 +34,16 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          FORCE_RUN: ${{ github.event.inputs.force_run || 'false' }}
+          FORCE_RUN: ${{ inputs.force_run && 'true' || 'false' }}
         run: python fpl_report.py
 
       - name: Save last reported Gameweek state
         run: |
+          if [ ! -f last_reported_gw.txt ]; then
+            echo "last_reported_gw.txt not created; skipping commit"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add last_reported_gw.txt
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update last reported GW" && git push)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update last reported GW [skip ci]" && git push)
