@@ -5,8 +5,13 @@ on:
     - cron: '15 */4 * * *'
   workflow_dispatch:
     inputs:
+      target_gw:
+        description: 'Optional GW override (leave blank for latest completed GW)'
+        required: false
+        default: ''
+        type: string
       force_run:
-        description: 'Force generate & send even if this GW was already reported'
+        description: 'Force generate & send even if already reported'
         required: false
         default: false
         type: boolean
@@ -34,13 +39,14 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          FORCE_RUN: ${{ inputs.force_run && 'true' || 'false' }}
+          FORCE_RUN: ${{ inputs.force_run }}
+          TARGET_GW: ${{ inputs.target_gw }}
         run: python fpl_report.py
 
       - name: Save last reported Gameweek state
         run: |
           if [ ! -f last_reported_gw.txt ]; then
-            echo "last_reported_gw.txt not created; skipping commit"
+            echo "last_reported_gw.txt not found; skipping commit"
             exit 0
           fi
           git config user.name "github-actions[bot]"
