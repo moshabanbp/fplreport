@@ -171,6 +171,19 @@ def build_summary_payload(gw, players_map):
     return report_data
 
 
+def _discover_fallback_models(client):
+    discovered = []
+    try:
+        for m in client.models.list():
+            name = getattr(m, "name", "") or ""
+            short_name = name.removeprefix("models/")
+            if "gemini" in short_name and "flash" in short_name and "embedding" not in short_name:
+                discovered.append(short_name)
+    except Exception as e:
+        print(f"Model discovery skipped: {e}")
+    return discovered
+
+
 def generate_gemini_report(gw, payload):
     print("Generating report with Gemini...")
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
@@ -207,10 +220,13 @@ def generate_gemini_report(gw, payload):
 """
 
     models_to_try = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
     ]
+    for discovered in _discover_fallback_models(client):
+        if discovered not in models_to_try:
+            models_to_try.append(discovered)
+
     last_error = None
 
     for model_name in models_to_try:
