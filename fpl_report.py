@@ -6,6 +6,7 @@ from google import genai
 
 LEAGUE_ID = 19773
 STATE_FILE = "last_reported_gw.txt"
+MAJOR_BENCH_MISS_THRESHOLD = 10
 
 TARGET_MANAGERS = {
     509678: "ایجنت",
@@ -96,6 +97,7 @@ def get_manager_gw_details(entry_id, gw, players_map, live_points):
     captain_pts = 0
     starting_11 = []
     bench_players = []
+    major_bench_misses = []
 
     for p in picks:
         pid = p["element"]
@@ -111,6 +113,8 @@ def get_manager_gw_details(entry_id, gw, players_map, live_points):
             starting_11.append({"name": name, "pts": raw_pts * mult})
         else:
             bench_players.append({"name": name, "pts": raw_pts})
+            if raw_pts >= MAJOR_BENCH_MISS_THRESHOLD:
+                major_bench_misses.append({"name": name, "pts": raw_pts})
 
     best_starter = max(starting_11, key=lambda x: x["pts"]) if starting_11 else None
 
@@ -122,6 +126,7 @@ def get_manager_gw_details(entry_id, gw, players_map, live_points):
         "captain": f"{captain_name} ({captain_pts} pts)",
         "best_starter": f"{best_starter['name']} ({best_starter['pts']} pts)" if best_starter else "",
         "bench_players": [f"{b['name']} ({b['pts']} pts)" for b in bench_players],
+        "major_bench_misses": [f"{b['name']} ({b['pts']} pts)" for b in major_bench_misses],
     }
 
 
@@ -210,8 +215,8 @@ def generate_gemini_report(gw, payload):
   - میدی
   - حمینی یا امین آقا حسینی
 6. در بندهای شماره‌گذاری شده، عملکرد این ۹ نفر را تحلیل کن:
-  - به کاپیتان‌ها، امتیاز کاپیتان، چیپ‌های فعال‌شده، منفی خوردن (`hit_cost`) و مخصوصاً **نیمکت‌سوزی‌های خاص** (با نگاه به لیست کامل `bench_players` و نام بردن از بازیکنان پرامتیاز روی نیمکت) اشاره کن و کل‌کل کن.
-  - صعود و سقوط در جدول کل ۱۶ نفره را دقیق بگو.
+  - به کاپیتان‌ها، امتیاز کاپیتان، چیپ‌های فعال‌شده، منفی خوردن (`hit_cost`) و صعود و سقوط در جدول کل ۱۶ نفره اشاره کن و کل‌کل کن.
+  - **قانون نیمکت (بسیار مهم):** روی نیمکتِ بچه‌ها زیاد مانور نده و نیمکت‌سوزی‌های معمولی یا امتیازهای کم روی نیمکت را اصلاً بزرگ نکن. فقط اگر یک سوتی/حسرت خیلی بزرگ روی نیمکت رخ داده (مهره‌ی شاخص/پرامتیاز و حداقل {MAJOR_BENCH_MISS_THRESHOLD} امتیاز روی نیمکت که در فیلد `major_bench_misses` آمده)، آن را تیکه و کل‌کل کن؛ در غیر این صورت نیمکت را رد شو.
   - درباره وضعیت حمینی در قعر جدول طبق معمول یک شوخی دوستانه بکن.
 7. خروجی فقط متن نهایی گزارش فارسی باشد و هیچ توضیح اضافه‌ای قبل یا بعدش ننویس.
 
